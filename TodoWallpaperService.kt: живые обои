@@ -1,0 +1,88 @@
+package com.example.doitday
+
+import android.app.WallpaperManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.service.wallpaper.WallpaperService
+import android.view.SurfaceHolder
+
+class TodoWallpaperService : WallpaperService() {
+
+    override fun onCreateEngine(): Engine = TodoEngine()
+
+    inner class TodoEngine : Engine() {
+        private val handler = Handler(Looper.getMainLooper())
+        private val scene = Scene(this@TodoWallpaperService)
+        private val frame = Runnable { drawFrame() }
+        private val onChange: () -> Unit = { drawFrame() }
+        private var hits: List<Hit> = emptyList()
+        private var shown = false
+        private var w = 0
+        private var h = 0
+
+        override fun onCreate(surfaceHolder: SurfaceHolder?) {
+            super.onCreate(surfaceHolder)
+            Store.addListener(onChange)
+        }
+
+        override fun onDestroy() {
+            Store.removeListener(onChange)
+            handler.removeCallbacks(frame)
+            super.onDestroy()
+        }
+
+        override fun onVisibilityChanged(visible: Boolean) {
+            shown = visible
+            if (visible) {
+                Store.rollover()
+                drawFrame()
+            } else {
+                handler.removeCallbacks(frame)
+            }
+        }
+
+        override fun onSurfaceChanged(holder: SurfaceHolder?, format: Int, width: Int, height: Int) {
+            super.onSurfaceChanged(holder, format, width, height)
+            w = width
+            h = height
+            drawFrame()
+        }
+
+        override fun onSurfaceDestroyed(holder: SurfaceHolder?) {
+            w = 0
+            handler.removeCallbacks(frame)
+            super.onSurfaceDestroyed(holder)
+        }
+
+        // Касание пустого места рабочего стола
+        override fun onCommand(
+            action: String?, x: Int, y: Int, z: Int, extras: Bundle?, resultRequested: Boolean
+        ): Bundle? {
+            if (action == WallpaperManager.COMMAND_TAP && !isPreview) {
+                hits.find { it.rect.contains(x.toFloat(), y.toFloat()) }
+                    ?.let { Store.toggle(it.id) }
+            }
+            return null
+        }
+
+        private fun drawFrame() {
+            handler.removeCallbacks(frame)
+            if (w == 0 || h == 0) return
+            val holder = surfaceHolder
+            val canvas = try {
+                holder.lockHardwareCanvas()
+            } catch (e: Exception) {
+                null
+            } ?: return
+            try {
+                val t = (SystemClock.elapsedRealtime() % 3_600_000L) / 1000f
+                hits = scene.draw(canvas, w, h, resources.displayMetrics.density, t)
+            } finally {
+                holder.unlockCanvasAndPost(canvas)
+            }
+            if (shown && Store.look.bg.live) handler.postDelayed(frame, 33)
+        }
+    }
+}
