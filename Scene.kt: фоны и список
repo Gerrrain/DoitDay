@@ -1,0 +1,425 @@
+package com.example.doitday
+
+import android.content.Context
+import android.graphics.*
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
+import java.io.File
+import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Date
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.sin
+import kotlin.random.Random
+
+class Hit(val rect: RectF, val id: Int)
+
+fun formatTime(millis: Long): String =
+    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
+
+class Scene(private val context: Context) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private var cache: Bitmap? = null
+    private var cacheKey = ""
+
+    private val rnd = Random(7)
+    private val particles = List(90) {
+        floatArrayOf(rnd.nextFloat(), rnd.nextFloat(), rnd.nextFloat())
+    }
+
+    fun draw(c: Canvas, w: Int, h: Int, density: Float, t: Float): List<Hit> {
+        val look = Store.look
+        val key = "${look.bg}-$w-$h-${look.photoVersion}"
+        if (key != cacheKey || cache == null) {
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            drawStatic(Canvas(bmp), w.toFloat(), h.toFloat(), look.bg)
+            cache = bmp
+            cacheKey = key
+        }
+        solid(Color.WHITE)
+        cache?.let { c.drawBitmap(it, 0f, 0f, p) }
+        if (look.bg.live) drawLive(c, w.toFloat(), h.toFloat(), look.bg, t)
+        if (look.dim > 0f) {
+            solid(Color.argb((look.dim * 255).toInt(), 0, 0, 0))
+            c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+        }
+        return drawList(c, w.toFloat(), h.toFloat(), density, look)
+    }
+
+    // ---------- Список ----------
+
+    private class Row(val task: Task, val layout: StaticLayout, val height: Float)
+
+    private fun drawList(c: Canvas, w: Float, h: Float, d: Float, look: Look): List<Hit> {
+        val a = (look.textAlpha * 255).toInt()
+        val margin = 20 * d
+        val pad = 16 * d
+        val size = look.textSize * d
+        val box = size * 0.55f
+        val textX = margin + pad + box * 2 + 12 * d
+
+        fun textPaint(px: Float, alpha: Int) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            this.alpha = alpha
+            textSize = px
+            setShadowLayer(4 * d, 0f, d, Color.argb(alpha, 0, 0, 0))
+        }
+
+        val title = textPaint(size * 1.2f, a).apply { typeface = Typeface.DEFAULT_BOLD }
+        val timePaint = textPaint(size * 0.8f, a)
+        val timeWidth = timePaint.measureText("00:00")
+
+        val top = h * look.top
+        val headerH = size * 2.2f
+        val maxBottom = h * 0.92f
+        val all = Store.sorted()
+        val rows = mutableListOf<Row>()
+        var total = pad + headerH
+
+        for (task in all) {
+            val tp = textPaint(size, if (task.done) a / 2 else a)
+            tp.isStrikeThruText = task.done
+            val width = (w - margin - pad - textX -
+                    if (task.remindAt > 0) timeWidth + 10 * d else 0f).toInt()
+            val layout = StaticLayout.Builder
+                .obtain(task.text, 0, task.text.length, tp, max(width, 1))
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setMaxLines(2)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            val rowH = layout.height + 14 * d
+            if (top + total + rowH + size * 2 > maxBottom) break
+            rows += Row(task, layout, rowH)
+            total += rowH
+        }
+        val hidden = all.size - rows.size
+        val footer = when {
+            all.isEmpty() -> "Дел пока нет"
+            hidden > 0 -> "и ещё $hidden"
+            else -> null
+        }
+        if (footer != null) total += size * 1.6f
+        total += pad
+
+        solid(Color.argb((look.panelAlpha * 255).toInt(), 0, 0, 0))
+        c.drawRoundRect(margin, top, w - margin, top + total, 24 * d, 24 * d, p)
+
+        val date = LocalDate.now().format(DateTimeFormatter.ofPattern("d MMMM", Locale("ru")))
+        val counter = if (all.isEmpty()) "" else "  ${all.count { it.done }}/${all.size}"
+        c.drawText("Сегодня, $date$counter", margin + pad, top + pad + size * 1.2f, title)
+
+        val hits = mutableListOf<Hit>()
+        var y = top + pad + headerH
+        for (row in rows) {
+            val rowAlpha = if (row.task.done) a / 2 else a
+            val cx = margin + pad + box
+            val cy = y + row.layout.getLineBottom(0) / 2f
+
+            solid(Color.argb(rowAlpha, 255, 255, 255))
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 2 * d
+            c.drawCircle(cx, cy, box, p)
+            if (row.task.done) {
+                c.drawLine(cx - box * .5f, cy, cx - box * .1f, cy + box * .4f, p)
+                c.drawLine(cx - box * .1f, cy + box * .4f, cx + box * .5f, cy - box * .4f, p)
+            }
+            p.style = Paint.Style.FILL
+
+            c.save()
+            c.translate(textX, y)
+            row.layout.draw(c)
+            c.restore()
+
+            if (row.task.remindAt > 0) {
+                timePaint.alpha = rowAlpha
+                c.drawText(
+                    formatTime(row.task.remindAt),
+                    w - margin - pad - timeWidth, cy + size * 0.3f, timePaint
+                )
+            }
+            hits += Hit(RectF(margin, y - 7 * d, w - margin, y + row.height - 7 * d), row.task.id)
+            y += row.height
+        }
+        if (footer != null) {
+            timePaint.alpha = a
+            c.drawText(footer, margin + pad, y + size, timePaint)
+        }
+        return hits
+    }
+
+    // ---------- Статичные фоны ----------
+
+    private fun drawStatic(c: Canvas, w: Float, h: Float, bg: Bg) {
+        val r = Random(42)
+        when (bg) {
+            Bg.WAVES -> {
+                sky(c, w, h, 0xFF1B1464, 0xFF6A1B9A, 0xFFFF6F91)
+                val colors = longArrayOf(0x55FF9671, 0x55D65DB1, 0x66845EC2, 0x774B4E9E, 0x99241E5E)
+                colors.forEachIndexed { i, col ->
+                    wave(c, w, h, .35f + i * .13f, .05f, 5f + i, i * 1.7f, col.toInt())
+                }
+            }
+            Bg.BOKEH -> {
+                sky(c, w, h, 0xFF0F2027, 0xFF203A43, 0xFF2C5364)
+                val colors = longArrayOf(0x66FFD166, 0x66EF476F, 0x6606D6A0, 0x66118AB2)
+                repeat(38) {
+                    glow(
+                        c, r.nextFloat() * w, r.nextFloat() * h,
+                        w * (.05f + r.nextFloat() * .2f), colors[it % 4].toInt()
+                    )
+                }
+            }
+            Bg.POLY -> poly(c, w, h, r)
+            Bg.MOUNTAINS, Bg.SNOW -> {
+                if (bg == Bg.SNOW) sky(c, w, h, 0xFF24344D, 0xFF5B7699, 0xFFB8C9DB)
+                else sky(c, w, h, 0xFF2B5876, 0xFF8E7CA6, 0xFFFFC3A0)
+                glow(c, w * .7f, h * .38f, w * .45f, 0x99FFF1D0.toInt())
+                val colors = longArrayOf(0xFF8A86AD, 0xFF625F8C, 0xFF3F416B, 0xFF1F2445)
+                colors.forEachIndexed { i, col ->
+                    ridge(c, w, h, .52f + i * .12f, .05f, 4f + i * 1.5f, i * 2.3f + 1f, col.toInt())
+                }
+            }
+            Bg.SEA -> {
+                sky(c, w, h, 0xFF2C1E4A, 0xFFB5446E, 0xFFFFA45B, 0xFFFFD27A)
+                glow(c, w * .5f, h * .58f, w * .6f, 0xAAFFE9A8.toInt())
+                solid(0xFFFFF3C9.toInt())
+                c.drawCircle(w * .5f, h * .58f, w * .11f, p)
+                p.shader = LinearGradient(
+                    0f, h * .6f, 0f, h,
+                    0xFFB5566A.toInt(), 0xFF1A1636.toInt(), Shader.TileMode.CLAMP
+                )
+                c.drawRect(0f, h * .6f, w, h, p)
+                p.shader = null
+                repeat(60) {
+                    val k = r.nextFloat()
+                    val y = h * (.61f + k * .36f)
+                    val len = w * (.04f + r.nextFloat() * .14f)
+                    val x = w * .5f + (r.nextFloat() - .5f) * w * (.15f + k * .45f)
+                    solid(Color.argb((130 * (1 - k)).toInt() + 20, 255, 225, 160))
+                    c.drawRoundRect(x - len / 2, y, x + len / 2, y + h * .002f, 4f, 4f, p)
+                }
+            }
+            Bg.FOREST, Bg.FIREFLIES -> {
+                sky(c, w, h, 0xFF050B1F, 0xFF10304A, 0xFF2B6A6C)
+                stars(c, w, h, r)
+                glow(c, w * .75f, h * .16f, w * .35f, 0x66E8F1FF)
+                solid(0xFFF2F5FF.toInt())
+                c.drawCircle(w * .75f, h * .16f, w * .07f, p)
+                trees(c, w, h, .72f, .16f, 0xFF1C4A50.toInt(), r)
+                trees(c, w, h, .84f, .2f, 0xFF0E2B33.toInt(), r)
+                trees(c, w, h, .98f, .24f, 0xFF061519.toInt(), r)
+            }
+            Bg.AURORA -> {
+                sky(c, w, h, 0xFF030716, 0xFF0A1C3A, 0xFF12405A)
+                stars(c, w, h, r)
+                ridge(c, w, h, .82f, .04f, 5f, 1f, 0xFF0A1A2C.toInt())
+                ridge(c, w, h, .9f, .03f, 7f, 4f, 0xFF040B14.toInt())
+            }
+            Bg.BLOBS -> sky(c, w, h, 0xFF120C2C, 0xFF1D1147, 0xFF0B2447)
+            Bg.PHOTO -> photo(c, w, h)
+        }
+    }
+
+    // ---------- Анимация ----------
+
+    private fun drawLive(c: Canvas, w: Float, h: Float, bg: Bg, t: Float) {
+        when (bg) {
+            Bg.AURORA -> {
+                val colors = longArrayOf(0x7038F9A0, 0x6026D0CE, 0x50A06CF5)
+                colors.forEachIndexed { k, long ->
+                    val col = long.toInt()
+                    val top = h * (.1f + k * .08f)
+                    val height = h * .32f
+                    val path = Path()
+                    val n = 40
+                    fun off(u: Float) = h * .05f *
+                            (sin(u * 5f + t * .35f + k * 2f) + .5f * sin(u * 11f - t * .5f + k))
+                    for (i in 0..n) {
+                        val u = i / n.toFloat()
+                        if (i == 0) path.moveTo(0f, top + off(u)) else path.lineTo(u * w, top + off(u))
+                    }
+                    for (i in n downTo 0) {
+                        val u = i / n.toFloat()
+                        path.lineTo(u * w, top + height + off(u + .15f))
+                    }
+                    path.close()
+                    val clear = col and 0x00FFFFFF
+                    solid(Color.WHITE)
+                    p.shader = LinearGradient(
+                        0f, top - h * .05f, 0f, top + height,
+                        intArrayOf(clear, col, clear), floatArrayOf(0f, .6f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    c.drawPath(path, p)
+                    p.shader = null
+                }
+            }
+            Bg.BLOBS -> {
+                val colors = longArrayOf(0xAAFF4E88, 0xAA7A5CFF, 0xAA22C1C3, 0x99FFB347, 0xAA3A7BFF)
+                colors.forEachIndexed { i, col ->
+                    glow(
+                        c,
+                        w * (.5f + .42f * sin(t * (.13f + i * .03f) + i * 1.9f)),
+                        h * (.5f + .4f * sin(t * (.1f + i * .025f) + i * 2.7f)),
+                        w * (.55f + .08f * sin(t * .3f + i)), col.toInt()
+                    )
+                }
+            }
+            Bg.SNOW -> particles.forEach { (fx, fy, s) ->
+                val y = ((fy + t * (.03f + .05f * s)) % 1f) * h
+                val x = fx * w + sin(t * .7f + fx * 20f) * w * .03f
+                solid(Color.argb((120 + 130 * s).toInt(), 255, 255, 255))
+                c.drawCircle(x, y, w * (.002f + .005f * s), p)
+            }
+            Bg.FIREFLIES -> particles.take(35).forEach { (fx, fy, s) ->
+                val x = w * (fx + .06f * sin(t * (.2f + s * .3f) + fy * 9f))
+                val y = h * (.5f + fy * .45f + .03f * sin(t * (.3f + s * .2f) + fx * 9f))
+                val pulse = .5f + .5f * sin(t * (1f + s) + fx * 30f)
+                glow(c, x, y, w * .025f, Color.argb((230 * pulse).toInt(), 235, 255, 120))
+            }
+            else -> Unit
+        }
+    }
+
+    // ---------- Помощники ----------
+
+    private fun solid(color: Int) {
+        p.shader = null
+        p.style = Paint.Style.FILL
+        p.color = color
+    }
+
+    private fun sky(c: Canvas, w: Float, h: Float, vararg colors: Long) {
+        solid(Color.WHITE)
+        p.shader = LinearGradient(
+            0f, 0f, 0f, h,
+            IntArray(colors.size) { colors[it].toInt() }, null, Shader.TileMode.CLAMP
+        )
+        c.drawRect(0f, 0f, w, h, p)
+        p.shader = null
+    }
+
+    private fun glow(c: Canvas, x: Float, y: Float, r: Float, color: Int) {
+        solid(Color.WHITE)
+        p.shader = RadialGradient(x, y, r, color, color and 0x00FFFFFF, Shader.TileMode.CLAMP)
+        c.drawCircle(x, y, r, p)
+        p.shader = null
+    }
+
+    private fun fillBelow(c: Canvas, w: Float, h: Float, color: Int, f: (Float) -> Float) {
+        val path = Path()
+        path.moveTo(0f, h)
+        for (i in 0..200) {
+            val u = i / 200f
+            path.lineTo(u * w, f(u) * h)
+        }
+        path.lineTo(w, h)
+        path.close()
+        solid(color)
+        c.drawPath(path, p)
+    }
+
+    private fun wave(
+        c: Canvas, w: Float, h: Float,
+        base: Float, amp: Float, freq: Float, phase: Float, color: Int
+    ) = fillBelow(c, w, h, color) { u ->
+        base + amp * sin(freq * u + phase) + amp * .4f * sin(freq * 2.3f * u + phase * 1.7f)
+    }
+
+    private fun ridge(
+        c: Canvas, w: Float, h: Float,
+        base: Float, amp: Float, freq: Float, seed: Float, color: Int
+    ) = fillBelow(c, w, h, color) { u ->
+        base - amp * (sin(freq * u + seed) + .5f * sin(freq * 2.1f * u + seed * 2) +
+                .25f * sin(freq * 4.7f * u + seed * 3) + .1f * sin(freq * 13f * u + seed))
+    }
+
+    private fun stars(c: Canvas, w: Float, h: Float, r: Random) = repeat(130) {
+        solid(Color.argb(80 + r.nextInt(170), 255, 255, 255))
+        c.drawCircle(
+            r.nextFloat() * w, r.nextFloat() * h * .7f,
+            w * (.0008f + r.nextFloat() * .0018f), p
+        )
+    }
+
+    private fun trees(
+        c: Canvas, w: Float, h: Float, base: Float, size: Float, color: Int, r: Random
+    ) {
+        solid(color)
+        c.drawRect(0f, h * base - h * .01f, w, h, p)
+        var x = 0f
+        while (x < w * 1.05f) {
+            val th = h * size * (.6f + r.nextFloat() * .5f)
+            val tw = th * .4f
+            for (k in 0..2) {
+                val tipY = h * base - th + th * .24f * k
+                val half = tw * (.24f + .13f * k)
+                val path = Path()
+                path.moveTo(x, tipY)
+                path.lineTo(x - half, tipY + th * .52f)
+                path.lineTo(x + half, tipY + th * .52f)
+                path.close()
+                c.drawPath(path, p)
+            }
+            x += tw * (.45f + r.nextFloat() * .35f)
+        }
+    }
+
+    private fun poly(c: Canvas, w: Float, h: Float, r: Random) {
+        sky(c, w, h, 0xFF134E5E, 0xFF5B2A86)
+        val cols = 6
+        val rows = 12
+        val pts = Array(rows + 1) { j ->
+            Array(cols + 1) { i ->
+                val jx = if (i == 0 || i == cols) 0f else (r.nextFloat() - .5f) * .7f
+                val jy = if (j == 0 || j == rows) 0f else (r.nextFloat() - .5f) * .7f
+                PointF((i + jx) * w / cols, (j + jy) * h / rows)
+            }
+        }
+        fun tri(a: PointF, b: PointF, e: PointF, k: Float) {
+            val s = .75f + r.nextFloat() * .4f
+            fun mix(from: Int, to: Int) = ((from + (to - from) * k) * s).toInt().coerceIn(0, 255)
+            solid(Color.rgb(mix(20, 125), mix(125, 45), mix(140, 150)))
+            val path = Path()
+            path.moveTo(a.x, a.y)
+            path.lineTo(b.x, b.y)
+            path.lineTo(e.x, e.y)
+            path.close()
+            c.drawPath(path, p)
+        }
+        for (j in 0 until rows) for (i in 0 until cols) {
+            val k = j / rows.toFloat()
+            tri(pts[j][i], pts[j][i + 1], pts[j + 1][i], k)
+            tri(pts[j][i + 1], pts[j + 1][i + 1], pts[j + 1][i], k)
+        }
+    }
+
+    private fun photo(c: Canvas, w: Float, h: Float) {
+        val bmp = try {
+            val src = ImageDecoder.createSource(File(context.filesDir, "bg.img"))
+            ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val sample = minOf(info.size.width / w, info.size.height / h).toInt()
+                decoder.setTargetSampleSize(max(1, sample))
+            }
+        } catch (e: Exception) {
+            null
+        }
+        if (bmp == null) {
+            sky(c, w, h, 0xFF232526, 0xFF414345)
+            return
+        }
+        val s = max(w / bmp.width, h / bmp.height)
+        val bw = bmp.width * s
+        val bh = bmp.height * s
+        solid(Color.WHITE)
+        c.drawBitmap(
+            bmp, null,
+            RectF((w - bw) / 2, (h - bh) / 2, (w + bw) / 2, (h + bh) / 2), p
+        )
+    }
+}
