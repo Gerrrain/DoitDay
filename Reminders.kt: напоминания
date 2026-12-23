@@ -1,0 +1,76 @@
+package com.example.doitday
+
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+
+object Reminders {
+    const val REMIND = "com.example.doitday.REMIND"
+    const val DONE = "com.example.doitday.DONE"
+
+    fun pending(ctx: Context, action: String, id: Int): PendingIntent =
+        PendingIntent.getBroadcast(
+            ctx, id,
+            Intent(ctx, ReminderReceiver::class.java).setAction(action).putExtra("id", id),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+    fun cancel(ctx: Context, id: Int) {
+        ctx.getSystemService(AlarmManager::class.java).cancel(pending(ctx, REMIND, id))
+        ctx.getSystemService(NotificationManager::class.java).cancel(id)
+    }
+
+    fun schedule(ctx: Context, task: Task) {
+        cancel(ctx, task.id)
+        if (task.done || task.remindAt <= System.currentTimeMillis()) return
+        val am = ctx.getSystemService(AlarmManager::class.java)
+        val pi = pending(ctx, REMIND, task.id)
+        if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, task.remindAt, pi)
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, task.remindAt, pi)
+        }
+    }
+}
+
+class ReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val id = intent.getIntExtra("id", -1)
+        when (intent.action) {
+            Reminders.REMIND -> Store.tasks.find { it.id == id && !it.done }?.let { show(ctx, it) }
+            Reminders.DONE -> Store.setDone(id, true)
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED ->
+                Store.tasks.forEach { Reminders.schedule(ctx, it) }
+        }
+    }
+
+    private fun show(ctx: Context, task: Task) {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel("tasks", "Напоминания о делах", NotificationManager.IMPORTANCE_HIGH)
+        )
+        val open = PendingIntent.getActivity(
+            ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        val done = Notification.Action.Builder(
+            null, "Выполнено", Reminders.pending(ctx, Reminders.DONE, task.id)
+        ).build()
+        nm.notify(
+            task.id,
+            Notification.Builder(ctx, "tasks")
+                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setContentTitle("Do it Day")
+                .setContentText(task.text)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .addAction(done)
+                .build()
+        )
+    }
+}
