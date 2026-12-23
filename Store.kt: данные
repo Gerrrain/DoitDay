@@ -1,0 +1,151 @@
+package com.example.doitday
+
+import android.app.Application
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Store.init(this)
+    }
+}
+
+data class Task(
+    val id: Int,
+    val text: String,
+    val day: Long,
+    val done: Boolean = false,
+    val remindAt: Long = 0L // 0 = без напоминания
+)
+
+enum class Bg(val title: String, val group: String, val live: Boolean = false) {
+    WAVES("Волны", "Абстрактные"),
+    BOKEH("Боке", "Абстрактные"),
+    POLY("Грани", "Абстрактные"),
+    MOUNTAINS("Горы", "Природа"),
+    SEA("Закат на море", "Природа"),
+    FOREST("Ночной лес", "Природа"),
+    AURORA("Северное сияние", "Живые", true),
+    BLOBS("Переливы", "Живые", true),
+    SNOW("Снегопад", "Живые", true),
+    FIREFLIES("Светлячки", "Живые", true),
+    PHOTO("Своё фото", "Фото")
+}
+
+data class Look(
+    val bg: Bg = Bg.AURORA,
+    val textAlpha: Float = 0.9f,
+    val panelAlpha: Float = 0.3f,
+    val dim: Float = 0.1f,
+    val textSize: Float = 18f,
+    val top: Float = 0.15f,
+    val photoVersion: Long = 0L
+)
+
+object Store {
+    var tasks by mutableStateOf<List<Task>>(emptyList())
+        private set
+    var look by mutableStateOf(Look())
+        private set
+
+    private val listeners = mutableSetOf<() -> Unit>()
+    private lateinit var app: Context
+    private val prefs get() = app.getSharedPreferences("doitday", Context.MODE_PRIVATE)
+
+    fun init(context: Context) {
+        app = context.applicationContext
+        val arr = JSONArray(prefs.getString("tasks", "[]"))
+        tasks = (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            Task(
+                o.getInt("id"), o.getString("text"), o.getLong("day"),
+                o.getBoolean("done"), o.optLong("at", 0L)
+            )
+        }
+        val d = Look()
+        look = Look(
+            bg = Bg.values().find { it.name == prefs.getString("bg", null) } ?: d.bg,
+            textAlpha = prefs.getFloat("textAlpha", d.textAlpha),
+            panelAlpha = prefs.getFloat("panelAlpha", d.panelAlpha),
+            dim = prefs.getFloat("dim", d.dim),
+            textSize = prefs.getFloat("textSize", d.textSize),
+            top = prefs.getFloat("top", d.top),
+            photoVersion = prefs.getLong("photo", 0L)
+        )
+        rollover()
+    }
+
+    fun addListener(l: () -> Unit) { listeners.add(l) }
+    fun removeListener(l: () -> Unit) { listeners.remove(l) }
+    private fun changed() = listeners.toList().forEach { it() }
+
+    private fun saveTasks(list: List<Task>) {
+        tasks = list
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject().put("id", it.id).put("text", it.text)
+                    .put("day", it.day).put("done", it.done).put("at", it.remindAt)
+            )
+        }
+        prefs.edit().putString("tasks", arr.toString()).apply()
+        changed()
+    }
+
+    fun updateLook(l: Look) {
+        look = l
+        prefs.edit()
+            .putString("bg", l.bg.name)
+            .putFloat("textAlpha", l.textAlpha)
+            .putFloat("panelAlpha", l.panelAlpha)
+            .putFloat("dim", l.dim)
+            .putFloat("textSize", l.textSize)
+            .putFloat("top", l.top)
+            .putLong("photo", l.photoVersion)
+            .apply()
+        changed()
+    }
+
+    /** Новый день: выполненное убираем, остальное переносим на сегодня. */
+    fun rollover() {
+        val today = LocalDate.now().toEpochDay()
+        if (tasks.none { it.day < today }) return
+        saveTasks(
+            tasks.filter { it.day >= today || !it.done }
+                .map { if (it.day < today) it.copy(day = today, remindAt = 0L) else it }
+        )
+    }
+
+    fun add(text: String, remindAt: Long) {
+        val id = prefs.getInt("nextId", 1)
+        prefs.edit().putInt("nextId", id + 1).apply()
+        val task = Task(id, text, LocalDate.now().toEpochDay(), remindAt = remindAt)
+        saveTasks(tasks + task)
+        Reminders.schedule(app, task)
+    }
+
+    fun setDone(id: Int, done: Boolean) = edit(id) { it.copy(done = done) }
+    fun toggle(id: Int) = edit(id) { it.copy(done = !it.done) }
+    fun setReminder(id: Int, at: Long) = edit(id) { it.copy(remindAt = at) }
+
+    private fun edit(id: Int, change: (Task) -> Task) {
+        saveTasks(tasks.map { if (it.id == id) change(it) else it })
+        tasks.find { it.id == id }?.let { Reminders.schedule(app, it) }
+    }
+
+    fun delete(id: Int) {
+        Reminders.cancel(app, id)
+        saveTasks(tasks.filter { it.id != id })
+    }
+
+    /** Сначала невыполненные, затем по времени. */
+    fun sorted(): List<Task> = tasks.sortedWith(
+        compareBy({ it.done }, { if (it.remindAt == 0L) Long.MAX_VALUE else it.remindAt }, { it.id })
+    )
+}
