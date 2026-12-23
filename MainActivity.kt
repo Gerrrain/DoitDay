@@ -239,33 +239,12 @@ fun Preview(modifier: Modifier = Modifier) {
     LaunchedEffect(live) {
         while (live) withFrameMillis { t = (it % 3_600_000L) / 1000f }
     }
-    Canvas(
+        Canvas(
         modifier.height(340.dp).aspectRatio(w / h.toFloat()).clip(RoundedCornerShape(20.dp))
     ) {
-        val time = t
-        drawIntoCanvas {
-            val native = it.nativeCanvas
-            native.save()
-            native.scale(size.width / w, size.height / h)
-            scene.draw(native, w, h, dm.density, time)
-            native.restore()
-        }
+        val native = drawContext.canvas.nativeCanvas
+        native.save()
+        native.scale(size.width / w, size.height / h)
+        scene.draw(native, w, h, dm.density, t)
+        native.restore()
     }
-}
-
-private fun setWallpaper(ctx: Context) {
-    try {
-        ctx.startActivity(
-            Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).putExtra(
-                WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
-                ComponentName(ctx, TodoWallpaperService::class.java)
-            )
-        )
-    } catch (e: Exception) {
-        try {
-            ctx.startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER))
-        } catch (e2: Exception) {
-            Toast.makeText(ctx, "Живые обои не поддерживаются", Toast.LENGTH_LONG).show()
-        }
-    }
-}
